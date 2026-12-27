@@ -7,14 +7,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build:client": "tsc --noEmit && vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build": "npm run build:client && npm run build:server",
+    "start": "node dist-server/server/index.js",
     "preview": "vite preview",
     "fetch:osm": "node scripts/fetch-corridor-osm.mjs",
     "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
     "dev:cf": "npx wrangler dev",
-    "deploy:cf": "npm run build && npx wrangler deploy"
+    "deploy:cf": "npm run build:client && npx wrangler deploy"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "firebase": "^11.10.0",
     "typescript": "^5.6.3",
     "vite": "^6.0.3",
     "wrangler": "^4.171.0"

@@ -2,6 +2,8 @@ import type {
   BasemapMode,
   BusAgent,
   CameraPresetId,
+  CloudCalibrationLog,
+  CloudSyncState,
   ComfortLevel,
   CommuteOption,
   HudSnapshot,
@@ -24,12 +26,24 @@ export interface HudCallbacks {
   onBasemapChange: (mode: BasemapMode) => void;
   onToggleLayer: (layer: keyof LayerVisibility) => void;
   onRefreshL2: () => void;
-  onManualCalibration: (lineName: string, stopsAway: number | null, etaMin: number | null) => void;
+  onManualCalibration: (
+    lineName: string,
+    stopsAway: number | null,
+    etaMin: number | null,
+    saveToCloud: boolean,
+    note: string,
+  ) => void;
   onTargetBellChange: (bellMin: number) => void;
   onSelectBus: (busId: string | null) => void;
   onSelectStop: (stopName: string | null) => void;
   onFocusLine: (lineName: string) => void;
   onToggleFollow: () => void;
+  onCloudSignIn: () => void;
+  onCloudSignOut: () => void;
+  onCloudSavePreferences: () => void;
+  onApplyCalibrationLog: (log: CloudCalibrationLog) => void;
+  onDeleteCalibrationLog: (logId: string) => void;
+  onDismissMapsAlert: () => void;
 }
 
 const WEATHER_ICON: Record<WeatherCondition, string> = {
@@ -97,11 +111,18 @@ export class CorridorHud {
   private l2StatusChip!: HTMLElement;
   private busCountEl!: HTMLElement;
   private weatherTextEl!: HTMLElement;
+  private aqiChipEl!: HTMLElement;
+  private aqiDotEl!: HTMLElement;
+  private aqiTextEl!: HTMLElement;
+  private mapsAlertEl!: HTMLElement;
+  private mapsAlertTextEl!: HTMLElement;
+  private compliancePillEl!: HTMLElement;
   private pauseBtn!: HTMLButtonElement;
   private refreshL2Btn!: HTMLButtonElement;
   private commuteBtn!: HTMLButtonElement;
   private calibBtn!: HTMLButtonElement;
   private layersBtn!: HTMLButtonElement;
+  private cloudBtn!: HTMLButtonElement;
 
   private presetButtons = new Map<CameraPresetId, HTMLButtonElement>();
   private orientButtons = new Map<OrientationMode, HTMLButtonElement>();
@@ -113,6 +134,7 @@ export class CorridorHud {
 
   private commuteDrawer!: HTMLElement;
   private bellInput!: HTMLInputElement;
+  private commuteSaveBtn!: HTMLButtonElement;
   private commuteTbody!: HTMLTableSectionElement;
   private commuteAltEl!: HTMLElement;
   private syncLabelEl!: HTMLElement;
@@ -122,8 +144,14 @@ export class CorridorHud {
   private calibModeSelect!: HTMLSelectElement;
   private calibValueInput!: HTMLInputElement;
   private calibValueLabel!: HTMLLabelElement;
+  private calibNoteInput!: HTMLInputElement;
+  private calibCloudCheckbox!: HTMLInputElement;
 
   private layersPopover!: HTMLElement;
+
+  private cloudPopover!: HTMLElement;
+  private cloudBodyEl!: HTMLElement;
+  private lastCloudSignature = '';
 
   private inspectorCard!: HTMLElement;
   private inspTitleEl!: HTMLElement;
@@ -158,6 +186,7 @@ export class CorridorHud {
   private commuteOpen: boolean;
   private calibOpen = false;
   private layersOpen = false;
+  private cloudOpen = false;
   private activePreset: CameraPresetId = 'overview';
   private activeJumpKey = '425';
 
@@ -323,13 +352,13 @@ export class CorridorHud {
     }
     right.appendChild(todGroup);
 
-    // Basemap Mode Switch (纯沙盘 / 天地图矢量 / 天地图卫星)
+    // Basemap Mode Switch (纯沙盘 / Google 矢量 / Google 卫星)
     const basemapGroup = document.createElement('div');
     basemapGroup.className = 'pill-group';
     const basemaps: Array<{ mode: BasemapMode; label: string; title: string }> = [
-      { mode: 'diorama', label: '沙盘', title: '纯微缩沙盘（默认）' },
-      { mode: 'tianditu-vec', label: '矢量', title: '叠加天地图矢量底图' },
-      { mode: 'tianditu-img', label: '卫星', title: '叠加天地图卫星影像' }
+      { mode: 'diorama', label: '沙盘', title: '纯 OSM 微缩沙盘（默认）' },
+      { mode: 'google-vec', label: 'Google 矢量', title: '叠加 Google 2D 矢量底图（自动对齐中春路路网）' },
+      { mode: 'google-img', label: 'Google 卫星', title: '叠加 Google 卫星影像' }
     ];
     for (const bm of basemaps) {
       const btn = document.createElement('button');
@@ -343,18 +372,24 @@ export class CorridorHud {
     }
     right.appendChild(basemapGroup);
 
-    // Weather + L2 Status Pill
+    // Weather + Google AQI + L2 Status Pill
     const statusPill = document.createElement('div');
     statusPill.className = 'pill';
     this.weatherTextEl = document.createElement('span');
     this.weatherTextEl.textContent = '⛅ --°C';
+    this.aqiChipEl = document.createElement('span');
+    this.aqiChipEl.className = 'aqi-chip hidden';
+    this.aqiDotEl = document.createElement('span');
+    this.aqiDotEl.className = 'aqi-dot';
+    this.aqiTextEl = document.createElement('span');
+    this.aqiChipEl.append(this.aqiDotEl, this.aqiTextEl);
     this.l2StatusChip = document.createElement('span');
     this.l2StatusChip.className = 'live-chip sim';
     this.l2StatusChip.textContent = 'L1 推算';
     this.busCountEl = document.createElement('span');
     this.busCountEl.className = 'muted mono';
     this.busCountEl.textContent = '0车';
-    statusPill.append(this.weatherTextEl, this.l2StatusChip, this.busCountEl);
+    statusPill.append(this.weatherTextEl, this.aqiChipEl, this.l2StatusChip, this.busCountEl);
     right.appendChild(statusPill);
 
     // Action Buttons
@@ -374,6 +409,7 @@ export class CorridorHud {
       if (window.innerWidth <= 900 && this.commuteOpen) {
         this.calibOpen = false;
         this.layersOpen = false;
+        this.cloudOpen = false;
       }
       this.updateOverlayVisibility();
     });
@@ -387,6 +423,7 @@ export class CorridorHud {
       this.calibOpen = !this.calibOpen;
       if (this.calibOpen) {
         this.layersOpen = false;
+        this.cloudOpen = false;
         if (window.innerWidth <= 900) this.commuteOpen = false;
       }
       this.updateOverlayVisibility();
@@ -401,14 +438,44 @@ export class CorridorHud {
       this.layersOpen = !this.layersOpen;
       if (this.layersOpen) {
         this.calibOpen = false;
+        this.cloudOpen = false;
         if (window.innerWidth <= 900) this.commuteOpen = false;
       }
       this.updateOverlayVisibility();
     });
     right.appendChild(this.layersBtn);
 
+    this.cloudBtn = document.createElement('button');
+    this.cloudBtn.type = 'button';
+    this.cloudBtn.className = 'btn-pill';
+    this.cloudBtn.textContent = '☁️ 云同步';
+    this.cloudBtn.addEventListener('click', () => {
+      this.cloudOpen = !this.cloudOpen;
+      if (this.cloudOpen) {
+        this.calibOpen = false;
+        this.layersOpen = false;
+        if (window.innerWidth <= 900) this.commuteOpen = false;
+      }
+      this.updateOverlayVisibility();
+    });
+    right.appendChild(this.cloudBtn);
+
     this.topBar.append(left, right);
     this.root.appendChild(this.topBar);
+
+    // 1b. Maps API Error Alert Banner (role="alert")
+    this.mapsAlertEl = document.createElement('div');
+    this.mapsAlertEl.className = 'maps-alert-banner hidden';
+    this.mapsAlertEl.setAttribute('role', 'alert');
+    this.mapsAlertTextEl = document.createElement('span');
+    const dismissAlertBtn = document.createElement('button');
+    dismissAlertBtn.type = 'button';
+    dismissAlertBtn.className = 'icon-btn';
+    dismissAlertBtn.textContent = '✕';
+    dismissAlertBtn.title = '关闭提示';
+    dismissAlertBtn.addEventListener('click', () => this.callbacks.onDismissMapsAlert());
+    this.mapsAlertEl.append(this.mapsAlertTextEl, dismissAlertBtn);
+    this.root.appendChild(this.mapsAlertEl);
 
     // 2. Commute Decision Drawer
     this.buildCommuteDrawer();
@@ -416,6 +483,8 @@ export class CorridorHud {
     this.buildCalibPopover();
     // 4. Layers Popover
     this.buildLayersPopover();
+    // 4b. Cloud Sync Popover
+    this.buildCloudPopover();
     // 5. Bus Inspector Card
     this.buildInspectorCard();
     // 5b. Stop Timetable Card
@@ -429,10 +498,11 @@ export class CorridorHud {
     // 7. Compliance Footer
     const footer = document.createElement('div');
     footer.className = 'hud-bottom-right';
-    const compliancePill = document.createElement('div');
-    compliancePill.className = 'compliance-pill';
-    compliancePill.textContent = '© OpenStreetMap contributors (ODbL) · Weather: Open-Meteo (CC-BY 4.0) · 示意仿真作品，非导航用途';
-    footer.appendChild(compliancePill);
+    this.compliancePillEl = document.createElement('div');
+    this.compliancePillEl.className = 'compliance-pill';
+    this.compliancePillEl.textContent =
+      '© OpenStreetMap contributors (ODbL) · Weather: Open-Meteo (CC-BY 4.0) · 示意仿真作品，非导航用途';
+    footer.appendChild(this.compliancePillEl);
     this.root.appendChild(footer);
   }
 
@@ -476,7 +546,15 @@ export class CorridorHud {
       }
     });
     bellWrap.appendChild(this.bellInput);
-    subbar.append(routeHint, bellWrap);
+
+    this.commuteSaveBtn = document.createElement('button');
+    this.commuteSaveBtn.type = 'button';
+    this.commuteSaveBtn.className = 'icon-btn';
+    this.commuteSaveBtn.textContent = '☁️ 保存偏好';
+    this.commuteSaveBtn.title = '将目标到校时间与沙盘偏好同步至云端';
+    this.commuteSaveBtn.addEventListener('click', () => this.callbacks.onCloudSavePreferences());
+
+    subbar.append(routeHint, bellWrap, this.commuteSaveBtn);
 
     const tableWrap = document.createElement('div');
     tableWrap.className = 'drawer-table-wrap';
@@ -585,6 +663,26 @@ export class CorridorHud {
 
     row.append(modeField, valField);
 
+    const noteField = document.createElement('div');
+    noteField.className = 'form-field';
+    const noteLabel = document.createElement('label');
+    noteLabel.textContent = '备注（选填，最多 120 字）';
+    this.calibNoteInput = document.createElement('input');
+    this.calibNoteInput.type = 'text';
+    this.calibNoteInput.className = 'hud-input';
+    this.calibNoteInput.maxLength = 120;
+    this.calibNoteInput.placeholder = '例如：早高峰雨天路滑';
+    noteField.append(noteLabel, this.calibNoteInput);
+
+    const cloudRow = document.createElement('label');
+    cloudRow.className = 'cloud-checkbox-row';
+    this.calibCloudCheckbox = document.createElement('input');
+    this.calibCloudCheckbox.type = 'checkbox';
+    this.calibCloudCheckbox.checked = false;
+    const cloudRowText = document.createElement('span');
+    cloudRowText.textContent = '同步保存到云端校时记录（未登录时将提示 Google 登录）';
+    cloudRow.append(this.calibCloudCheckbox, cloudRowText);
+
     const submitBtn = document.createElement('button');
     submitBtn.type = 'submit';
     submitBtn.className = 'primary-btn';
@@ -595,20 +693,23 @@ export class CorridorHud {
       const lineName = this.calibLineSelect.value;
       const raw = Number(this.calibValueInput.value);
       if (!Number.isFinite(raw)) return;
+      const saveToCloud = this.calibCloudCheckbox.checked;
+      const note = this.calibNoteInput.value.trim().slice(0, 120);
       if (this.calibModeSelect.value === 'stops') {
         const stopsAway = Math.max(1, Math.min(5, Math.round(raw)));
-        this.callbacks.onManualCalibration(lineName, stopsAway, null);
+        this.callbacks.onManualCalibration(lineName, stopsAway, null, saveToCloud, note);
         this.showToast(`已注入校时: ${lineName} 距中春路申北路 ${stopsAway} 站`);
       } else {
         const etaMin = Math.max(1, Math.min(15, Math.round(raw)));
-        this.callbacks.onManualCalibration(lineName, null, etaMin);
+        this.callbacks.onManualCalibration(lineName, null, etaMin, saveToCloud, note);
         this.showToast(`已注入校时: ${lineName} 约 ${etaMin} 分钟到站`);
       }
+      this.calibNoteInput.value = '';
       this.calibOpen = false;
       this.updateOverlayVisibility();
     });
 
-    form.append(lineField, row, submitBtn);
+    form.append(lineField, row, noteField, cloudRow, submitBtn);
     this.calibPopover.append(header, form);
     this.root.appendChild(this.calibPopover);
   }
@@ -651,6 +752,33 @@ export class CorridorHud {
 
     this.layersPopover.append(header, grid);
     this.root.appendChild(this.layersPopover);
+  }
+
+  private buildCloudPopover(): void {
+    this.cloudPopover = document.createElement('section');
+    this.cloudPopover.className = 'card cloud-popover hidden';
+    this.cloudPopover.setAttribute('aria-label', '云端同步与账号设置');
+
+    const header = document.createElement('div');
+    header.className = 'card-header';
+    const title = document.createElement('div');
+    title.className = 'card-title';
+    title.textContent = '☁️ 云端同步 (Firebase + Firestore)';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'icon-btn';
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => {
+      this.cloudOpen = false;
+      this.updateOverlayVisibility();
+    });
+    header.append(title, closeBtn);
+
+    this.cloudBodyEl = document.createElement('div');
+    this.cloudBodyEl.className = 'form-stack';
+
+    this.cloudPopover.append(header, this.cloudBodyEl);
+    this.root.appendChild(this.cloudPopover);
   }
 
   private buildInspectorCard(): void {
@@ -805,6 +933,9 @@ export class CorridorHud {
 
     this.layersPopover.classList.toggle('hidden', !this.layersOpen);
     this.layersBtn.classList.toggle('active', this.layersOpen);
+
+    this.cloudPopover.classList.toggle('hidden', !this.cloudOpen);
+    this.cloudBtn.classList.toggle('active', this.cloudOpen);
   }
 
   public setActivePreset(preset: CameraPresetId): void {
@@ -812,10 +943,23 @@ export class CorridorHud {
     this.syncPresetButtons();
   }
 
+  public openCloudPanel(): void {
+    this.cloudOpen = true;
+    this.calibOpen = false;
+    this.layersOpen = false;
+    if (window.innerWidth <= 900) this.commuteOpen = false;
+    this.updateOverlayVisibility();
+  }
+
+  public setCalibCloudDefault(checked: boolean): void {
+    this.calibCloudCheckbox.checked = checked;
+  }
+
   public closeOverlays(): boolean {
-    if (this.calibOpen || this.layersOpen) {
+    if (this.calibOpen || this.layersOpen || this.cloudOpen) {
       this.calibOpen = false;
       this.layersOpen = false;
+      this.cloudOpen = false;
       this.updateOverlayVisibility();
       return true;
     }
@@ -834,7 +978,167 @@ export class CorridorHud {
     }, 3200);
   }
 
+  private updateCloudPanel(cloud: CloudSyncState): void {
+    const signedIn = Boolean(cloud.user);
+    this.cloudBtn.classList.toggle('synced', signedIn);
+    this.cloudBtn.textContent = signedIn
+      ? `☁️ ${cloud.saving ? '同步中...' : '已同步'}`
+      : '☁️ 云同步';
+
+    this.commuteSaveBtn.disabled = cloud.saving;
+    this.commuteSaveBtn.textContent = cloud.saving ? '☁️ 保存中...' : '☁️ 保存偏好';
+
+    const logsSig = cloud.calibrationLogs
+      .map((l) => `${l.id}:${l.lineName}:${l.mode}:${l.value}:${l.createdAtMs}`)
+      .join('|');
+    const sig = `${cloud.authReady}:${cloud.user?.uid ?? ''}:${cloud.user?.displayName ?? ''}:${cloud.saving}:${cloud.hasCloudPreference}:${cloud.lastSavedLabel ?? ''}:${cloud.authFallbackUrl ?? ''}:${cloud.errorMessage ?? ''}:${logsSig}`;
+    if (sig === this.lastCloudSignature) return;
+    this.lastCloudSignature = sig;
+
+    const nodes: HTMLElement[] = [];
+
+    if (cloud.errorMessage) {
+      const alertBox = document.createElement('div');
+      alertBox.className = 'cloud-alert';
+      alertBox.setAttribute('role', 'alert');
+      alertBox.textContent = cloud.errorMessage;
+      nodes.push(alertBox);
+    }
+
+    if (!cloud.user) {
+      const desc = document.createElement('p');
+      desc.className = 'cloud-desc';
+      desc.textContent =
+        '无需登录即可完整体验全部仿真功能。登录 Google 账号后，可将目标到校时间、横竖屏、天色、底图/图层开关与手动校时历史同步至您的专属云端空间。';
+      nodes.push(desc);
+
+      const signInBtn = document.createElement('button');
+      signInBtn.type = 'button';
+      signInBtn.className = 'primary-btn';
+      signInBtn.disabled = !cloud.authReady || cloud.saving;
+      signInBtn.textContent = cloud.authReady ? '使用 Google 账号登录并同步' : '正在初始化云同步...';
+      signInBtn.addEventListener('click', () => this.callbacks.onCloudSignIn());
+      nodes.push(signInBtn);
+
+      if (cloud.authFallbackUrl) {
+        const link = document.createElement('a');
+        link.className = 'cloud-fallback-link';
+        link.href = cloud.authFallbackUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '↗ 在新浏览器窗口中打开登录';
+        nodes.push(link);
+      }
+    } else {
+      const acctRow = document.createElement('div');
+      acctRow.className = 'cloud-account-row';
+
+      const info = document.createElement('div');
+      info.className = 'cloud-account-info';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'cloud-account-name';
+      nameEl.textContent = cloud.user.displayName;
+      const emailEl = document.createElement('div');
+      emailEl.className = 'cloud-account-email';
+      emailEl.textContent = cloud.user.email ?? 'Google 账号';
+      info.append(nameEl, emailEl);
+
+      const badge = document.createElement('span');
+      badge.className = `status-badge ${cloud.hasCloudPreference ? 'emerald' : 'sky'}`;
+      badge.textContent = cloud.hasCloudPreference ? '云端已建档' : '已登录';
+      acctRow.append(info, badge);
+      nodes.push(acctRow);
+
+      if (cloud.lastSavedLabel) {
+        const savedHint = document.createElement('div');
+        savedHint.className = 'sub-meta mono';
+        savedHint.textContent = `最近同步: ${cloud.lastSavedLabel}`;
+        nodes.push(savedHint);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'cloud-actions';
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'primary-btn';
+      saveBtn.disabled = cloud.saving;
+      saveBtn.textContent = cloud.saving ? '保存中...' : '☁️ 保存当前通勤与图层偏好';
+      saveBtn.addEventListener('click', () => this.callbacks.onCloudSavePreferences());
+
+      const outBtn = document.createElement('button');
+      outBtn.type = 'button';
+      outBtn.className = 'icon-btn';
+      outBtn.textContent = '退出登录';
+      outBtn.addEventListener('click', () => this.callbacks.onCloudSignOut());
+      actions.append(saveBtn, outBtn);
+      nodes.push(actions);
+
+      const secTitle = document.createElement('div');
+      secTitle.className = 'cloud-section-title';
+      secTitle.textContent = `云端手动校时历史 (${cloud.calibrationLogs.length})`;
+      nodes.push(secTitle);
+
+      if (cloud.calibrationLogs.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'sub-meta';
+        empty.textContent = '暂无云端校时记录。在“手动校时”弹窗中勾选同步即可保存。';
+        nodes.push(empty);
+      } else {
+        const list = document.createElement('div');
+        list.className = 'cloud-log-list';
+        for (const log of cloud.calibrationLogs) {
+          const item = document.createElement('div');
+          item.className = 'cloud-log-item';
+
+          const meta = document.createElement('div');
+          meta.className = 'cloud-log-meta';
+          const mainLine = document.createElement('strong');
+          const unit = log.mode === 'stops' ? `${log.value} 站` : `${log.value} 分钟`;
+          mainLine.textContent = `${log.lineName} · 距${log.stopName} ${unit}`;
+          const subLine = document.createElement('span');
+          subLine.className = 'sub-meta mono';
+          const dt = new Date(log.createdAtMs);
+          const timeText = Number.isNaN(dt.getTime())
+            ? ''
+            : dt.toLocaleString('zh-CN', {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              });
+          subLine.textContent = log.note ? `${timeText} · ${log.note}` : timeText;
+          meta.append(mainLine, subLine);
+
+          const itemActions = document.createElement('div');
+          itemActions.className = 'cloud-log-actions';
+          const applyBtn = document.createElement('button');
+          applyBtn.type = 'button';
+          applyBtn.className = 'icon-btn active';
+          applyBtn.textContent = '应用';
+          applyBtn.addEventListener('click', () => this.callbacks.onApplyCalibrationLog(log));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'icon-btn';
+          delBtn.textContent = '删';
+          delBtn.title = '删除此校时记录';
+          delBtn.addEventListener('click', () => this.callbacks.onDeleteCalibrationLog(log.id));
+
+          itemActions.append(applyBtn, delBtn);
+          item.append(meta, itemActions);
+          list.appendChild(item);
+        }
+        nodes.push(list);
+      }
+    }
+
+    this.cloudBodyEl.replaceChildren(...nodes);
+  }
+
   public update(snapshot: HudSnapshot): void {
+    // Cloud Sync panel & button
+    this.updateCloudPanel(snapshot.cloud);
     // Clock & LIVE chip
     this.clockEl.textContent = snapshot.clockLabel;
     this.liveClockChip.classList.toggle('hidden', !snapshot.isLiveClock);
@@ -867,9 +1171,37 @@ export class CorridorHud {
       btn.classList.toggle('active', snapshot.basemapMode === mode);
     }
 
-    // Weather & L2 Health
+    // Weather, Google Air Quality & L2 Health
     const icon = WEATHER_ICON[snapshot.weather.condition] ?? '⛅';
     this.weatherTextEl.textContent = `${icon} ${Math.round(snapshot.weather.tempC)}°C ${snapshot.weather.label}`;
+
+    if (snapshot.airQuality && snapshot.airQuality.source === 'live' && snapshot.airQuality.aqi !== null) {
+      this.aqiChipEl.classList.remove('hidden');
+      const cat = snapshot.airQuality.category ? ` ${snapshot.airQuality.category}` : '';
+      this.aqiTextEl.textContent = `AQI ${snapshot.airQuality.aqiDisplay ?? snapshot.airQuality.aqi}${cat}`;
+      this.aqiDotEl.style.background = snapshot.airQuality.colorCss ?? '#34d399';
+      const tipParts = [
+        `${snapshot.airQuality.indexName ?? 'AQI'}: ${snapshot.airQuality.aqiDisplay ?? snapshot.airQuality.aqi}${cat}`,
+      ];
+      if (snapshot.airQuality.dominantPollutant) {
+        tipParts.push(`主要污染物: ${snapshot.airQuality.dominantPollutant}`);
+      }
+      if (snapshot.airQuality.healthAdvice) {
+        tipParts.push(snapshot.airQuality.healthAdvice);
+      }
+      tipParts.push('数据来源: Google Air Quality API');
+      this.aqiChipEl.title = tipParts.join('\n');
+    } else {
+      this.aqiChipEl.classList.add('hidden');
+    }
+
+    // Visible Maps API Error Alert Banner (role="alert")
+    if (snapshot.mapsErrorBanner) {
+      this.mapsAlertEl.classList.remove('hidden');
+      this.mapsAlertTextEl.textContent = snapshot.mapsErrorBanner;
+    } else {
+      this.mapsAlertEl.classList.add('hidden');
+    }
 
     const isL2 = snapshot.l2Health.mode === 'l2-ready';
     this.l2StatusChip.className = `live-chip ${isL2 ? 'l2' : 'sim'}`;
@@ -892,8 +1224,37 @@ export class CorridorHud {
     }
 
     this.syncCommuteRows(snapshot.commute.options);
-    this.commuteAltEl.textContent = `🚲 骑行直达约 ${snapshot.commute.bikeTotalMin} 分钟 · 🚶 全程步行约 ${snapshot.commute.walkTotalMin} 分钟`;
+    const routes = snapshot.commuteRoutes;
+    if (routes && routes.source === 'live') {
+      const parts: string[] = [];
+      if (routes.drive) {
+        const km = (routes.drive.distanceMeters / 1000).toFixed(1);
+        const delay = routes.drive.trafficDelayMin > 0 ? ` (+${routes.drive.trafficDelayMin}m 拥堵)` : '';
+        parts.push(`🚗 驾车约 ${routes.drive.durationMin}m (${km}km)${delay}`);
+      }
+      if (routes.walk) {
+        const km = (routes.walk.distanceMeters / 1000).toFixed(1);
+        parts.push(`🚶 步行约 ${routes.walk.durationMin}m (${km}km)`);
+      }
+      parts.push(`🚲 骑行估算 ~${snapshot.commute.bikeTotalMin}m`);
+      this.commuteAltEl.textContent = `${parts.join(' · ')} · Google Routes`;
+    } else {
+      this.commuteAltEl.textContent = `🚲 骑行估算约 ${snapshot.commute.bikeTotalMin} 分钟 · 🚶 步行估算约 ${snapshot.commute.walkTotalMin} 分钟`;
+    }
     this.syncLabelEl.textContent = `L2 同步: ${snapshot.lastL2SyncLabel}`;
+
+    // Dynamic Compliance Footer (includes Google Maps attribution whenever Google basemap/Routes/AQI active)
+    const usesGoogle =
+      snapshot.basemapMode !== 'diorama' ||
+      snapshot.airQuality?.source === 'live' ||
+      snapshot.commuteRoutes?.source === 'live';
+    const googleAttr = usesGoogle
+      ? ` · Google Maps (${snapshot.mapsAttribution ?? '© Google'})`
+      : '';
+    const complianceText = `© OpenStreetMap contributors (ODbL) · Weather: Open-Meteo (CC-BY 4.0)${googleAttr} · 示意仿真作品，非导航用途`;
+    if (this.compliancePillEl.textContent !== complianceText) {
+      this.compliancePillEl.textContent = complianceText;
+    }
 
     // Bus / Train Inspector Card
     if (snapshot.selectedBus) {

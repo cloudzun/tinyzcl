@@ -21,7 +21,7 @@ import { buildCampusDetails, type CampusDetailData } from '../world/campusDetail
 import { drawAmbientTraffic, drawBuses } from './busRenderer';
 import { drawPedestrians } from './pedestrianRenderer';
 import { drawRailCanopies, drawRailStations, drawTrains, drawRailTracks } from './railRenderer';
-import { TiandituTileLayer } from './tileLayer';
+import { GoogleTileLayer } from './tileLayer';
 
 const MIN_ZOOM = 0.08;
 const MAX_ZOOM = 6.5;
@@ -218,7 +218,7 @@ export class CorridorRenderer {
   private readonly cachedBuildings: CachedUrbanBuilding[];
   private readonly microLifeAgents: MicroLifeAgent[];
   private placedLabelRects: ScreenRect[] = [];
-  private readonly tileLayer = new TiandituTileLayer();
+  private readonly tileLayer = new GoogleTileLayer();
   private basemapMode: BasemapMode = 'diorama';
 
   constructor(canvas: HTMLCanvasElement, world: CorridorWorld) {
@@ -592,6 +592,10 @@ export class CorridorRenderer {
 
   public setBasemapMode(mode: BasemapMode): void {
     this.basemapMode = mode;
+  }
+
+  public setTileErrorHandler(handler: ((message: string | null) => void) | null): void {
+    this.tileLayer.setErrorHandler(handler);
   }
 
   public setOrientation(mode: OrientationMode): void {

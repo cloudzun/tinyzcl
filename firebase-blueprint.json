@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "CommuterPreference": {
+      "title": "CommuterPreference",
+      "description": "Per-user commuter sandbox settings synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner (matches document ID).",
+          "maxLength": 128
+        },
+        "targetBellMin": {
+          "type": "number",
+          "description": "Target arrival time in minutes since midnight (300 to 1439)."
+        },
+        "orientation": {
+          "type": "string",
+          "description": "Viewport orientation mode: vertical or horizontal.",
+          "maxLength": 16
+        },
+        "timeOfDayMode": {
+          "type": "string",
+          "description": "Lighting palette mode: auto, day, sunset, or night.",
+          "maxLength": 16
+        },
+        "basemapMode": {
+          "type": "string",
+          "description": "Basemap mode: diorama, google-vec, google-img (legacy tianditu-vec / tianditu-img kept compatible).",
+          "maxLength": 24
+        },
+        "layers": {
+          "type": "object",
+          "description": "Boolean visibility flags for the 10 map layers.",
+          "properties": {
+            "buildings": { "type": "boolean" },
+            "routes": { "type": "boolean" },
+            "stops": { "type": "boolean" },
+            "signals": { "type": "boolean" },
+            "walkPaths": { "type": "boolean" },
+            "rail": { "type": "boolean" },
+            "traffic": { "type": "boolean" },
+            "pedestrians": { "type": "boolean" },
+            "labels": { "type": "boolean" },
+            "weather": { "type": "boolean" }
+          },
+          "required": [
+            "buildings",
+            "routes",
+            "stops",
+            "signals",
+            "walkPaths",
+            "rail",
+            "traffic",
+            "pedestrians",
+            "labels",
+            "weather"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the preference document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the preference document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "targetBellMin",
+        "orientation",
+        "timeOfDayMode",
+        "basemapMode",
+        "layers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CalibrationLog": {
+      "title": "CalibrationLog",
+      "description": "User-submitted manual bus arrival calibration record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "lineName": {
+          "type": "string",
+          "description": "Commuter bus route name (747路, 闵行21路, or 闵行21路B线).",
+          "maxLength": 32
+        },
+        "mode": {
+          "type": "string",
+          "description": "Calibration basis: stops or minutes.",
+          "maxLength": 16
+        },
+        "value": {
+          "type": "number",
+          "description": "Calibration numeric value (1-5 for stops, 1-15 for minutes)."
+        },
+        "stopName": {
+          "type": "string",
+          "description": "Target boarding stop name.",
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional short commuter note.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the calibration was recorded."
+        }
+      },
+      "required": [
+        "ownerId",
+        "lineName",
+        "mode",
+        "value",
+        "stopName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/commuterPreferences/{userId}": {
+      "schema": "CommuterPreference",
+      "description": "Private per-user commuter preferences keyed by Firebase Auth UID."
+    },
+    "/calibrationLogs/{logId}": {
+      "schema": "CalibrationLog",
+      "description": "Private per-user manual bus arrival calibration history."
+    }
+  }
+}

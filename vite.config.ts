@@ -8,6 +8,14 @@ import {
   validateTilePath,
   type WorkerEnv,
 } from './worker/api';
+import {
+  fetchAirQualityPayload,
+  fetchCommuteRoutesPayload,
+  fetchGoogleMapTile,
+  getCachedMapsAttribution,
+  isGoogleMapsConfigured,
+  validateGoogleTilePath,
+} from './server/googleMaps';
 import type { LiveBusApiResponse, WeatherApiResponse } from './src/types/bus';
 
 interface CacheEntry<T> {
@@ -33,7 +41,7 @@ function sendJson(
   res.end(JSON.stringify(payload));
 }
 
-function tinyZclProxyPlugin(workerEnv: WorkerEnv): Plugin {
+function tinyZclProxyPlugin(workerEnv: WorkerEnv, googleMapsApiKey?: string): Plugin {
   let weatherCache: CacheEntry<WeatherApiResponse> | null = null;
   const liveBusCache = new Map<string, CacheEntry<LiveBusApiResponse>>();
   const tileCache = new Map<string, { contentType: string; body: Buffer }>();
@@ -42,6 +50,84 @@ function tinyZclProxyPlugin(workerEnv: WorkerEnv): Plugin {
   return {
     name: 'tinyzcl-api-proxy',
     configureServer(server) {
+      server.middlewares.use('/api/corridor/snapshot', async (req, res) => {
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+        const now = Date.now();
+        const weather =
+          weatherCache && now - weatherCache.timestamp < WEATHER_TTL_MS
+            ? weatherCache.payload
+            : await fetchWeatherPayload();
+        if (weather.source === 'live') {
+          weatherCache = { timestamp: now, payload: weather };
+        }
+        const [aqiRes, routesRes] = await Promise.all([
+          fetchAirQualityPayload(googleMapsApiKey),
+          fetchCommuteRoutesPayload(googleMapsApiKey),
+        ]);
+        const attr = getCachedMapsAttribution();
+        sendJson(res, 200, {
+          fetchedAt: new Date().toISOString(),
+          weather,
+          l2Health: getLiveHealth(workerEnv),
+          airQuality: aqiRes.payload,
+          commuteRoutes: routesRes.payload,
+          maps: {
+            configured: isGoogleMapsConfigured(googleMapsApiKey),
+            roadmapAttribution: attr.roadmapAttribution,
+            satelliteAttribution: attr.satelliteAttribution,
+          },
+        });
+      });
+
+      server.middlewares.use('/api/commute/alternatives', async (req, res) => {
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+        const { payload } = await fetchCommuteRoutesPayload(googleMapsApiKey);
+        sendJson(res, 200, payload);
+      });
+
+      server.middlewares.use('/api/airquality', async (req, res) => {
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+        const { payload } = await fetchAirQualityPayload(googleMapsApiKey);
+        sendJson(res, 200, payload);
+      });
+
+      server.middlewares.use('/api/google/tile', async (req, res) => {
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+        const pathOnly = (req.url ?? '').split('?')[0];
+        const parsed = validateGoogleTilePath(`/api/google/tile${pathOnly}`);
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        const result = await fetchGoogleMapTile(
+          parsed.layer,
+          parsed.z,
+          parsed.x,
+          parsed.y,
+          googleMapsApiKey,
+        );
+        if (!result.ok) {
+          sendJson(res, result.status, { error: result.error });
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', result.contentType);
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.end(result.body);
+      });
+
       server.middlewares.use('/api/weather', async (req, res) => {
         if (req.method !== 'GET') {
           sendJson(res, 405, { error: 'Method not allowed' });
@@ -158,6 +244,6 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
-    plugins: [tinyZclProxyPlugin(workerEnv)],
+    plugins: [tinyZclProxyPlugin(workerEnv, env.GOOGLE_MAPS_API_KEY)],
   };
 });

@@ -1,11 +1,12 @@
 import type {
+  CorridorSnapshotResponse,
   LiveBusApiResponse,
   LiveHealthResponse,
   RouteDirection,
   WeatherApiResponse,
 } from '../types/bus';
 
-const FETCH_TIMEOUT_MS = 5000;
+const FETCH_TIMEOUT_MS = 6500;
 const LIVE_BUS_CACHE_TTL_MS = 30_000;
 
 interface BusCacheEntry {
@@ -48,6 +49,14 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = FETCH_TIMEOUT_MS): Prom
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function fetchCorridorSnapshot(): Promise<CorridorSnapshotResponse | null> {
+  const data = await fetchJsonSafe<CorridorSnapshotResponse>('/api/corridor/snapshot', 8000);
+  if (data && data.weather && data.l2Health && data.airQuality && data.commuteRoutes) {
+    return data;
+  }
+  return null;
 }
 
 export async function fetchWeather(): Promise<WeatherApiResponse> {

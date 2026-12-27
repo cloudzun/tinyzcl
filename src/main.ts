@@ -1,16 +1,35 @@
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import type { Unsubscribe } from 'firebase/firestore';
 import corridorOsmRaw from '../data/corridor-osm.json';
 import corridorRailScheduleRaw from '../data/corridor-rail-schedule.json';
 import corridorScheduleRaw from '../data/corridor-schedule.json';
 import './style.css';
-import { fetchLiveBus, fetchLiveHealth, fetchWeather } from './api/liveBus';
+import {
+  addCalibrationLog,
+  deleteCalibrationLog,
+  saveCommuterPreference,
+  subscribeUserCloudState,
+} from './api/cloudSync';
+import { fetchCorridorSnapshot, fetchLiveBus, fetchLiveHealth, fetchWeather } from './api/liveBus';
+import {
+  auth,
+  getStandaloneAuthUrl,
+  isEmbeddedFrame,
+  signInWithGoogle,
+  signOutGoogle,
+} from './firebase';
 import { CorridorRenderer } from './render/corridorRenderer';
 import { BusSimulation } from './sim/busSim';
 import { PedestrianSim } from './sim/pedestrianSim';
 import { RailSimulation } from './sim/railSim';
 import { AmbientTrafficSim } from './sim/trafficSim';
 import type {
+  AirQualityApiResponse,
   BasemapMode,
   CameraPresetId,
+  CloudCalibrationLog,
+  CloudSyncState,
+  CommuteRoutesApiResponse,
   CorridorOsmData,
   HudSnapshot,
   LayerVisibility,
@@ -110,7 +129,36 @@ function bootstrap(): void {
     supportedLines: ['747路', '闵行21路', '708路', '莘庄工业区2路', '闵行17路']
   };
 
+  let airQuality: AirQualityApiResponse | null = null;
+  let commuteRoutes: CommuteRoutesApiResponse | null = null;
+  let mapsRoadmapAttribution: string | null = null;
+  let mapsSatelliteAttribution: string | null = null;
+  let mapsTileError: string | null = null;
+  let mapsSnapshotError: string | null = null;
+  let mapsAlertDismissed = false;
+
+  let cloudUnsub: Unsubscribe | null = null;
+  let restoredPrefForUid: string | null = null;
+  const cloudState: CloudSyncState = {
+    authReady: false,
+    user: null,
+    saving: false,
+    hasCloudPreference: false,
+    lastSavedLabel: null,
+    authFallbackUrl: isEmbeddedFrame() ? getStandaloneAuthUrl() : null,
+    errorMessage: null,
+    calibrationLogs: [],
+  };
+
   let hudDirty = true;
+
+  renderer.setTileErrorHandler((msg) => {
+    if (msg !== mapsTileError) {
+      mapsTileError = msg;
+      if (msg) mapsAlertDismissed = false;
+      hudDirty = true;
+    }
+  });
 
   const buildSnapshot = (): HudSnapshot => {
     const selectedBus = selectedBusId ? sim.getBusById(selectedBusId) : null;
@@ -130,6 +178,15 @@ function bootstrap(): void {
         : sim.getStopTimetable(selectedStopName)
       : null;
 
+    const activeMapsAttr =
+      basemapMode === 'google-img'
+        ? mapsSatelliteAttribution
+        : basemapMode === 'google-vec'
+          ? mapsRoadmapAttribution
+          : null;
+    const rawMapsError = mapsTileError ?? mapsSnapshotError;
+    const mapsErrorBanner = mapsAlertDismissed ? null : rawMapsError;
+
     return {
       clockLabel: sim.getClockLabel(),
       isLiveClock: sim.isLiveClock,
@@ -139,6 +196,10 @@ function bootstrap(): void {
       timeOfDayMode,
       basemapMode,
       weather,
+      airQuality,
+      commuteRoutes,
+      mapsAttribution: activeMapsAttr,
+      mapsErrorBanner,
       l2Health,
       activeBusCount: sim.getActiveBuses().length,
       activeTrainCount: activeTrains.length,
@@ -149,7 +210,12 @@ function bootstrap(): void {
       followSelected,
       commute: sim.getCommuteSummary(),
       layers: { ...layers },
-      lastL2SyncLabel
+      lastL2SyncLabel,
+      cloud: {
+        ...cloudState,
+        user: cloudState.user ? { ...cloudState.user } : null,
+        calibrationLogs: [...cloudState.calibrationLogs],
+      },
     };
   };
 
@@ -206,8 +272,52 @@ function bootstrap(): void {
     hudDirty = true;
   };
 
-  const refreshWeather = async (): Promise<void> => {
+  const refreshCorridorSnapshot = async (includeL2Poll = false): Promise<void> => {
+    const snap = await fetchCorridorSnapshot();
+    if (snap) {
+      weather = snap.weather;
+      l2Health = snap.l2Health;
+      airQuality = snap.airQuality;
+      commuteRoutes = snap.commuteRoutes;
+      mapsRoadmapAttribution = snap.maps.roadmapAttribution;
+      mapsSatelliteAttribution = snap.maps.satelliteAttribution;
+
+      const snapshotErrors: string[] = [];
+      if (snap.maps.configured) {
+        if (snap.airQuality.source !== 'live' && snap.airQuality.error) {
+          snapshotErrors.push(snap.airQuality.error);
+        }
+        if (snap.commuteRoutes.source !== 'live' && snap.commuteRoutes.error) {
+          snapshotErrors.push(snap.commuteRoutes.error);
+        }
+      }
+      const nextErr = snapshotErrors.length > 0 ? snapshotErrors.join(' · ') : null;
+      if (nextErr !== mapsSnapshotError) {
+        mapsSnapshotError = nextErr;
+        if (nextErr) mapsAlertDismissed = false;
+      }
+
+      if (includeL2Poll) {
+        if (l2Health.mode === 'l2-ready') {
+          await pollLiveBuses(false);
+        } else {
+          lastL2SyncLabel = '未配置 (L1 推算)';
+        }
+      }
+      hudDirty = true;
+      return;
+    }
+
+    // Graceful fallback when running against Cloudflare Worker without /api/corridor/snapshot
     weather = await fetchWeather();
+    if (includeL2Poll) {
+      l2Health = await fetchLiveHealth();
+      if (l2Health.mode === 'l2-ready') {
+        await pollLiveBuses(false);
+      } else {
+        lastL2SyncLabel = '未配置 (L1 推算)';
+      }
+    }
     hudDirty = true;
   };
 
@@ -222,6 +332,64 @@ function bootstrap(): void {
       }
     }
     hudDirty = true;
+  };
+
+  const ensureSignedInForCloudAction = async (): Promise<User | null> => {
+    if (auth.currentUser) return auth.currentUser;
+    cloudState.saving = true;
+    cloudState.errorMessage = null;
+    syncHudNow();
+    const res = await signInWithGoogle();
+    cloudState.saving = false;
+    if (res.user) {
+      cloudState.authFallbackUrl = null;
+      cloudState.errorMessage = null;
+      syncHudNow();
+      return res.user;
+    }
+    if (res.needsStandaloneWindow) {
+      cloudState.authFallbackUrl = getStandaloneAuthUrl();
+    }
+    if (res.errorMessage) {
+      cloudState.errorMessage = res.errorMessage;
+      hud.showToast(res.errorMessage);
+      hud.openCloudPanel();
+    }
+    syncHudNow();
+    return null;
+  };
+
+  const persistPreferencesNow = async (promptSignIn: boolean, silent = false): Promise<void> => {
+    const user = promptSignIn ? await ensureSignedInForCloudAction() : auth.currentUser;
+    if (!user) return;
+    cloudState.saving = true;
+    cloudState.errorMessage = null;
+    syncHudNow();
+    try {
+      await saveCommuterPreference(
+        user.uid,
+        {
+          targetBellMin: sim.targetBellMin,
+          orientation: renderer.getOrientation(),
+          timeOfDayMode,
+          basemapMode,
+          layers: { ...layers },
+        },
+        cloudState.hasCloudPreference,
+      );
+      cloudState.hasCloudPreference = true;
+      cloudState.lastSavedLabel = formatSyncTimeLabel(new Date());
+      if (!silent) {
+        hud.showToast('已同步通勤与沙盘偏好至云端');
+      }
+    } catch (err) {
+      cloudState.errorMessage =
+        err instanceof Error ? `云端保存失败：${err.message}` : '云端保存失败，请检查网络或权限。';
+      hud.showToast('云端保存失败，请打开云同步面板查看详情');
+    } finally {
+      cloudState.saving = false;
+      syncHudNow();
+    }
   };
 
   const hud = new CorridorHud(hudRoot, {
@@ -264,8 +432,14 @@ function bootstrap(): void {
     },
     onBasemapChange: (mode) => {
       basemapMode = mode;
+      mapsTileError = null;
       renderer.setBasemapMode(mode);
       syncHudNow();
+      if (mode !== 'diorama' && (!mapsRoadmapAttribution || !mapsSatelliteAttribution)) {
+        window.setTimeout(() => {
+          void refreshCorridorSnapshot(false);
+        }, 1200);
+      }
     },
     onToggleLayer: (layer) => {
       layers[layer] = !layers[layer];
@@ -274,14 +448,44 @@ function bootstrap(): void {
     onRefreshL2: () => {
       void refreshL2HealthAndBuses(true);
     },
-    onManualCalibration: (lineName, stopsAway, etaMin) => {
+    onManualCalibration: (lineName, stopsAway, etaMin, saveToCloud, note) => {
       sim.injectManualCalibration(lineName, stopsAway, etaMin);
       lastL2SyncLabel = `${formatSyncTimeLabel(new Date())} (人工校时)`;
       syncHudNow();
+      if (saveToCloud) {
+        void (async () => {
+          const user = await ensureSignedInForCloudAction();
+          if (!user) return;
+          cloudState.saving = true;
+          cloudState.errorMessage = null;
+          syncHudNow();
+          try {
+            await addCalibrationLog(user.uid, {
+              lineName,
+              mode: stopsAway !== null ? 'stops' : 'minutes',
+              value: stopsAway !== null ? stopsAway : (etaMin ?? 5),
+              stopName: BOARDING_STOP,
+              note,
+            });
+            cloudState.lastSavedLabel = formatSyncTimeLabel(new Date());
+            hud.showToast(`已将 ${lineName} 手动校时记录同步至云端`);
+          } catch (err) {
+            cloudState.errorMessage =
+              err instanceof Error ? `校时记录保存失败：${err.message}` : '校时记录保存失败';
+            hud.openCloudPanel();
+          } finally {
+            cloudState.saving = false;
+            syncHudNow();
+          }
+        })();
+      }
     },
     onTargetBellChange: (bellMin) => {
       sim.setTargetBellMin(bellMin);
       syncHudNow();
+      if (auth.currentUser) {
+        void persistPreferencesNow(false, true);
+      }
     },
     onSelectBus: (busId) => {
       selectedBusId = busId;
@@ -323,7 +527,118 @@ function bootstrap(): void {
       if (!selectedBusId && !selectedTrainId) return;
       followSelected = !followSelected;
       syncHudNow();
+    },
+    onCloudSignIn: () => {
+      void (async () => {
+        const user = await ensureSignedInForCloudAction();
+        if (user) {
+          hud.showToast(`已登录 Google 账号：${user.displayName ?? user.email ?? '通勤用户'}`);
+        }
+      })();
+    },
+    onCloudSignOut: () => {
+      void (async () => {
+        try {
+          await signOutGoogle();
+          hud.showToast('已退出 Google 登录，本地仿真继续运行');
+        } catch (err) {
+          cloudState.errorMessage =
+            err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败';
+          syncHudNow();
+        }
+      })();
+    },
+    onCloudSavePreferences: () => {
+      void persistPreferencesNow(true, false);
+    },
+    onApplyCalibrationLog: (log: CloudCalibrationLog) => {
+      if (log.mode === 'stops') {
+        sim.injectManualCalibration(log.lineName, log.value, null);
+        hud.showToast(`已应用云端校时: ${log.lineName} 距${log.stopName} ${log.value} 站`);
+      } else {
+        sim.injectManualCalibration(log.lineName, null, log.value);
+        hud.showToast(`已应用云端校时: ${log.lineName} 约 ${log.value} 分钟到站`);
+      }
+      lastL2SyncLabel = `${formatSyncTimeLabel(new Date())} (云端校时)`;
+      syncHudNow();
+    },
+    onDeleteCalibrationLog: (logId: string) => {
+      void (async () => {
+        try {
+          await deleteCalibrationLog(logId);
+          hud.showToast('已删除该条云端校时记录');
+        } catch (err) {
+          cloudState.errorMessage =
+            err instanceof Error ? `删除失败：${err.message}` : '删除校时记录失败';
+          syncHudNow();
+        }
+      })();
+    },
+    onDismissMapsAlert: () => {
+      mapsAlertDismissed = true;
+      syncHudNow();
+    },
+  });
+
+  // Subscribe to Firebase Auth & gate all Firestore listeners strictly behind signed-in user
+  onAuthStateChanged(auth, (user) => {
+    cloudUnsub?.();
+    cloudUnsub = null;
+    cloudState.authReady = true;
+    cloudState.errorMessage = null;
+
+    if (!user) {
+      restoredPrefForUid = null;
+      cloudState.user = null;
+      cloudState.hasCloudPreference = false;
+      cloudState.lastSavedLabel = null;
+      cloudState.calibrationLogs = [];
+      hud.setCalibCloudDefault(false);
+      syncHudNow();
+      return;
     }
+
+    cloudState.user = {
+      uid: user.uid,
+      displayName: user.displayName || user.email || 'Google 通勤用户',
+      email: user.email,
+    };
+    cloudState.authFallbackUrl = null;
+    hud.setCalibCloudDefault(true);
+    syncHudNow();
+
+    cloudUnsub = subscribeUserCloudState(user.uid, {
+      onPreference: (pref) => {
+        if (!pref) {
+          cloudState.hasCloudPreference = false;
+          syncHudNow();
+          return;
+        }
+        cloudState.hasCloudPreference = true;
+        cloudState.lastSavedLabel = formatSyncTimeLabel(new Date(pref.updatedAtMs));
+        if (restoredPrefForUid !== user.uid) {
+          restoredPrefForUid = user.uid;
+          sim.setTargetBellMin(pref.targetBellMin);
+          if (renderer.getOrientation() !== pref.orientation) {
+            renderer.setOrientation(pref.orientation);
+          }
+          timeOfDayMode = pref.timeOfDayMode;
+          basemapMode = pref.basemapMode;
+          renderer.setBasemapMode(pref.basemapMode);
+          Object.assign(layers, pref.layers);
+          hud.showToast('已从云端恢复您的通勤与沙盘偏好');
+        }
+        syncHudNow();
+      },
+      onCalibrationLogs: (logs) => {
+        cloudState.calibrationLogs = logs;
+        syncHudNow();
+      },
+      onError: (message) => {
+        cloudState.errorMessage = message;
+        syncHudNow();
+      },
+    });
   });
 
   // Mouse pan, zoom & bus click
@@ -569,13 +884,12 @@ function bootstrap(): void {
     renderer.resize();
   });
 
-  // Initial sync & polling
+  // Initial sync & polling (single aggregated BFF snapshot for weather + AQI + Routes + L2 health)
   syncHudNow();
-  void refreshWeather();
-  void refreshL2HealthAndBuses(false);
+  void refreshCorridorSnapshot(true);
 
   window.setInterval(() => {
-    void refreshWeather();
+    void refreshCorridorSnapshot(false);
   }, WEATHER_POLL_MS);
 
   window.setInterval(() => {

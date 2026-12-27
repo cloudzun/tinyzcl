@@ -1,0 +1,188 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection /commuterPreferences/{userId} (ID: Firebase Auth UID)
+//    - ownerId: string (required, immutable, == userId, 1..128 chars)
+//    - targetBellMin: int (required, 300..1439 minutes since midnight)
+//    - orientation: string (required, 'vertical' | 'horizontal')
+//    - timeOfDayMode: string (required, 'auto' | 'day' | 'sunset' | 'night')
+//    - basemapMode: string (required, 'diorama' | 'google-vec' | 'google-img' | 'tianditu-vec' | 'tianditu-img')
+//    - layers: map (required, exact 10 boolean keys: buildings, routes, stops, signals, walkPaths, rail, traffic, pedestrians, labels, weather)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+//    - updatedAt: timestamp (required, == request.time on create/update)
+//
+// 2. Collection /calibrationLogs/{logId} (ID: auto-generated document ID)
+//    - ownerId: string (required, immutable, == request.auth.uid, 1..128 chars)
+//    - lineName: string (required, '747路' | '闵行21路' | '闵行21路B线')
+//    - mode: string (required, 'stops' | 'minutes')
+//    - value: int (required, 1..5 when mode == 'stops', 1..15 when mode == 'minutes')
+//    - stopName: string (required, 1..40 chars)
+//    - note: string (optional, <= 120 chars)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Access Matrix:
+// - /commuterPreferences/{userId}:
+//     get: owner (request.auth.uid == userId)
+//     list: denied
+//     create: owner (ownerId == userId == request.auth.uid, valid schema, server timestamps)
+//     update: owner (ownerId & createdAt immutable, valid schema, server updatedAt)
+//     delete: owner (request.auth.uid == userId)
+// - /calibrationLogs/{logId}:
+//     get, list: owner (resource.data.ownerId == request.auth.uid)
+//     create: authenticated owner (request.resource.data.ownerId == request.auth.uid, valid schema, server createdAt)
+//     update: denied (append-only / delete-only logs)
+//     delete: owner (resource.data.ownerId == request.auth.uid)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidLayers(layers) {
+      return layers is map
+        && layers.keys().hasAll([
+          'buildings',
+          'routes',
+          'stops',
+          'signals',
+          'walkPaths',
+          'rail',
+          'traffic',
+          'pedestrians',
+          'labels',
+          'weather'
+        ])
+        && layers.keys().hasOnly([
+          'buildings',
+          'routes',
+          'stops',
+          'signals',
+          'walkPaths',
+          'rail',
+          'traffic',
+          'pedestrians',
+          'labels',
+          'weather'
+        ])
+        && layers.buildings is bool
+        && layers.routes is bool
+        && layers.stops is bool
+        && layers.signals is bool
+        && layers.walkPaths is bool
+        && layers.rail is bool
+        && layers.traffic is bool
+        && layers.pedestrians is bool
+        && layers.labels is bool
+        && layers.weather is bool;
+    }
+
+    function isValidCommuterPreference(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'targetBellMin',
+          'orientation',
+          'timeOfDayMode',
+          'basemapMode',
+          'layers',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'targetBellMin',
+          'orientation',
+          'timeOfDayMode',
+          'basemapMode',
+          'layers',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.targetBellMin is int
+        && data.targetBellMin >= 300
+        && data.targetBellMin <= 1439
+        && data.orientation in ['vertical', 'horizontal']
+        && data.timeOfDayMode in ['auto', 'day', 'sunset', 'night']
+        && data.basemapMode in ['diorama', 'google-vec', 'google-img', 'tianditu-vec', 'tianditu-img']
+        && isValidLayers(data.layers)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalibrationLog(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'lineName',
+          'mode',
+          'value',
+          'stopName',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'lineName',
+          'mode',
+          'value',
+          'stopName',
+          'note',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.lineName in ['747路', '闵行21路', '闵行21路B线']
+        && (
+          (data.mode == 'stops' && data.value is int && data.value >= 1 && data.value <= 5)
+          || (data.mode == 'minutes' && data.value is int && data.value >= 1 && data.value <= 15)
+        )
+        && data.stopName is string
+        && data.stopName.size() >= 1
+        && data.stopName.size() <= 40
+        && (!('note' in data) || (data.note is string && data.note.size() <= 120))
+        && data.createdAt is timestamp;
+    }
+
+    match /commuterPreferences/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidCommuterPreference(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCommuterPreference(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner(userId);
+    }
+
+    match /calibrationLogs/{logId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidCalibrationLog(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

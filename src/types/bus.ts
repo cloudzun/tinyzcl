@@ -3,7 +3,7 @@ export type RouteRole = 'primary' | 'background';
 export type ComfortLevel = 0 | 1 | 2 | 3; // 0-未知, 1-舒适, 2-较舒适, 3-拥挤
 export type WeatherCondition = 'CLEAR' | 'CLOUDY' | 'MIST' | 'RAIN' | 'STORM';
 export type TimeOfDayMode = 'auto' | 'day' | 'sunset' | 'night';
-export type BasemapMode = 'diorama' | 'tianditu-vec' | 'tianditu-img';
+export type BasemapMode = 'diorama' | 'google-vec' | 'google-img';
 export type OrientationMode = 'vertical' | 'horizontal';
 export type CameraPresetId =
   | 'overview'
@@ -645,6 +645,85 @@ export interface StopTimetableSummary {
   routes: StopRouteTimetable[];
 }
 
+export interface CloudCommuterPreference {
+  ownerId: string;
+  targetBellMin: number;
+  orientation: OrientationMode;
+  timeOfDayMode: TimeOfDayMode;
+  basemapMode: BasemapMode;
+  layers: LayerVisibility;
+  updatedAtMs: number;
+}
+
+export interface CloudCalibrationLog {
+  id: string;
+  ownerId: string;
+  lineName: string;
+  mode: 'stops' | 'minutes';
+  value: number;
+  stopName: string;
+  note?: string;
+  createdAtMs: number;
+}
+
+export interface CloudSyncState {
+  authReady: boolean;
+  user: {
+    uid: string;
+    displayName: string;
+    email: string | null;
+  } | null;
+  saving: boolean;
+  hasCloudPreference: boolean;
+  lastSavedLabel: string | null;
+  authFallbackUrl: string | null;
+  errorMessage: string | null;
+  calibrationLogs: CloudCalibrationLog[];
+}
+
+export interface AirQualityApiResponse {
+  source: 'live' | 'unavailable';
+  fetchedAt: string;
+  aqi: number | null;
+  aqiDisplay: string | null;
+  indexCode: string | null;
+  indexName: string | null;
+  category: string | null;
+  dominantPollutant: string | null;
+  colorCss: string | null;
+  healthAdvice: string | null;
+  error: string | null;
+}
+
+export interface RouteAlternativeMetric {
+  distanceMeters: number;
+  durationMin: number;
+  staticDurationMin: number;
+  trafficDelayMin: number;
+}
+
+export interface CommuteRoutesApiResponse {
+  source: 'live' | 'unavailable';
+  fetchedAt: string;
+  drive: RouteAlternativeMetric | null;
+  walk: RouteAlternativeMetric | null;
+  bicycle: RouteAlternativeMetric | null;
+  error: string | null;
+}
+
+export interface CorridorSnapshotResponse {
+  fetchedAt: string;
+  weather: WeatherApiResponse;
+  l2Health: LiveHealthResponse;
+  airQuality: AirQualityApiResponse;
+  commuteRoutes: CommuteRoutesApiResponse;
+  maps: {
+    configured: boolean;
+    roadmapAttribution: string | null;
+    satelliteAttribution: string | null;
+  };
+}
+
 export interface HudSnapshot {
   clockLabel: string;
   isLiveClock: boolean;
@@ -654,6 +733,10 @@ export interface HudSnapshot {
   timeOfDayMode: TimeOfDayMode;
   basemapMode: BasemapMode;
   weather: WeatherApiResponse;
+  airQuality: AirQualityApiResponse | null;
+  commuteRoutes: CommuteRoutesApiResponse | null;
+  mapsAttribution: string | null;
+  mapsErrorBanner: string | null;
   l2Health: LiveHealthResponse;
   activeBusCount: number;
   activeTrainCount: number;
@@ -665,4 +748,5 @@ export interface HudSnapshot {
   commute: CommuteSummary;
   layers: LayerVisibility;
   lastL2SyncLabel: string;
+  cloud: CloudSyncState;
 }
