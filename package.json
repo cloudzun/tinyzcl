@@ -1,0 +1,22 @@
+{
+  "name": "tinyzcl",
+  "version": "1.0.0",
+  "description": "TinyZCL - Miniature 2D Zhongchun Road Commuter Bus Sandbox (Shenbei Rd 566 -> Qibao Xindu Middle School)",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "fetch:osm": "node scripts/fetch-corridor-osm.mjs",
+    "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
+    "dev:cf": "npx wrangler dev",
+    "deploy:cf": "npm run build && npx wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^6.0.3",
+    "wrangler": "^4.171.0"
+  }
+}
